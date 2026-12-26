@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#101215">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>SkiDesk Remote</title><link rel="stylesheet" href="/style.css"><script defer src="/phone.js"></script></head>
+<body>
+<header><strong>Ski<span>Desk</span></strong><div id="info"><b id="app">Mac Remote</b><div id="status" role="status">正在打开…</div></div>
+<button id="hide" aria-label="隐藏控制栏"></button><button id="expand" aria-label="全屏" aria-pressed="false"></button><button id="close" aria-label="结束连接"></button></header>
+<div role="status" id="savedNotice"></div>
+<main>
+<section id="stage">
+<div id="saved" class="card" hidden><i class="monitor"></i><h1>欢迎回来</h1><button id="resume" class="primary">连接 Mac</button><button id="forget">忘记这台 Mac</button></div>
+<form id="pair" class="card" hidden>
+<i class="monitor"></i><h1>连接你的 Mac</h1>
+<label id="codeLabel" for="code">在 Mac 上打开 SkiDesk，输入 Safari 的 8 位配对码</label>
+<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="00000000" pattern="[0-9]{8}" maxlength="8" required>
+<label><input type="checkbox" id="remember"> 在此浏览器记住配对</label>
+<small>仅限私人设备。连接后可在设置中启用通行密钥。</small>
+<button class="primary" type="submit">配对并连接</button></form>
+<button id="join" hidden>连接</button>
+<video id="live" muted autoplay playsinline hidden></video><img id="screen" alt="Mac 画面" draggable="false" hidden>
+<video id="camera" muted autoplay playsinline hidden></video>
+</section>
+<aside>
+<fieldset disabled id="controls" hidden>
+<div class="tools">
+<button id="type" aria-label="直接输入"></button><button id="options" aria-label="遥控设置"></button>
+</div>
+<div id="keyboard"><div id="keys"></div><button id="paste" aria-label="粘贴手机剪贴板文字">粘贴</button><button id="dismiss" aria-label="收起键盘">完成</button>
+<textarea id="draft" rows="1" aria-label="直接输入到 Mac" enterkeyhint="enter" autocorrect="off" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea></div>
+</fieldset></aside></main>
+<button id="restore" aria-label="显示控制栏"></button>
+<dialog id="settings">
+
+<form method="dialog"><div class="row"><h2>遥控设置</h2><button>完成</button></div></form>
+<h3>鼠标控制</h3><div class="row" id="modes"><button id="touch" aria-label="直接点按" aria-pressed="false">直接点按</button>
+<button id="relative" aria-label="滑动鼠标" aria-pressed="true">滑动鼠标</button>
+</div><small>单指轻点左击，双指轻点右击。长按拖拽，双指滑动滚动。</small>
+<h3>画面</h3><div class="row"><select id="displays" aria-label="显示器"></select><button id="windowMode">单窗口</button><button id="zoom">1×</button></div><div class="row"><button id="extend">创建竖屏桌面</button><button id="fit">适应屏幕</button></div>
+<div class="row"><label for="quality">画质</label><select id="quality"><option value="auto">自动</option><option value="low">低延迟</option><option value="high">高清</option></select></div>
+<div class="row"><label for="speed">鼠标速度</label><input id="speed" type="range" min=".4" max="2.5" step=".1" value="1"></div>
+<small id="stats"></small><h3>访问保护</h3>
+<button id="protect">启用通行密钥</button><button id="lockNow" hidden>立即锁定遥控</button><small id="protection">保护浏览器配对，不会解锁 macOS。已保存的旧配对需重新配对后才能启用。</small>
+<h3>其他控制</h3><div class="row"><button id="mic">语音</button><button id="share">相机</button><button id="stop">停止任务</button></div>
+<small>点按模式直接点击画面，滑动模式轻触单击。双指缩放画面，放大后直接点按模式下单指平移。单窗口模式只显示前台窗口，切换应用或调整窗口后请重新选择。</small>
+</dialog></body></html>

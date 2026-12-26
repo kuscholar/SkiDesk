@@ -1,0 +1,82 @@
+:root{color-scheme:dark;font:15px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#101215;color:#f3f5f7;--accent:#adf1cb;--tile:#24272e;--line:#34383f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden],aside:has(fieldset[hidden]),#savedNotice:empty{display:none!important}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;gap:10px;padding:max(8px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+header,.row,.tools,.clicks,#keys,#modes{display:flex;align-items:center;gap:8px}
+header{height:44px;flex:none}
+strong{font-size:23px;font-weight:850;letter-spacing:-2px;padding:0 9px 0 3px}
+strong span,h3{color:var(--accent)}
+#info{flex:1;min-width:0}
+#status,#app{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#status{color:#a8afb9;font-size:12px;margin-top:2px}
+#status:before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;background:#d5ac65;margin-right:6px}
+body:has(#controls:enabled) #status:before{background:var(--accent)}
+button,select,input,textarea{font:inherit;color:inherit;border:0;border-radius:13px;padding:0 12px;background:var(--tile);min-height:42px;min-width:0}
+button,select{font-weight:550;cursor:pointer;touch-action:manipulation;white-space:nowrap}
+button:active{filter:brightness(1.4);transform:scale(.97)}
+button:disabled{opacity:.46}
+svg{width:21px;height:21px;vertical-align:middle}
+header button{border-radius:50%;padding:0;width:42px}
+#close{color:#ff938b;background:#392324}
+button.primary,button[aria-pressed=true]{background:var(--accent);color:#0e291e}
+main,fieldset,aside{display:flex;flex-direction:column;min-height:0;min-width:0;gap:9px}
+main{flex:1}
+section{flex:1;min-height:0;min-width:0;position:relative;background:#060709;border-radius:18px;overflow:hidden;display:grid;place-items:center;isolation:isolate}
+section:has(.card:not([hidden])){background:radial-gradient(ellipse at 50% 10%,#233933,transparent 68%);overflow:auto}
+video,img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#camera{width:24%;height:30%;left:auto;right:10px;top:10px;object-fit:cover;border-radius:12px;pointer-events:none}
+dialog,.card{width:min(410px,100%);padding:20px;border:1px solid var(--line);border-radius:24px;background:#191c20}
+.card{display:grid;gap:16px;text-align:center;margin:auto;background:transparent;border:none}
+.monitor{width:62px;height:42px;border:3px solid var(--accent);border-radius:9px;margin:0 auto 6px;position:relative}
+.monitor:after{content:"";position:absolute;left:14px;bottom:-10px;width:28px;height:3px;border-radius:4px;background:var(--accent)}
+#code{height:60px;font:24px ui-monospace,monospace;letter-spacing:.25em;text-align:center}
+#remember{min-height:0;accent-color:var(--accent)}
+h1,h2{margin:0;letter-spacing:-.04em}
+h3{font-size:13px;margin:19px 0 9px}
+dialog{max-width:96vw;max-height:86dvh}
+dialog::backdrop{background:#030508aa;backdrop-filter:blur(8px)}
+.row{justify-content:space-between;margin:10px 0}
+.row button{flex:auto}
+.row h2+button{flex:none}
+small,#savedNotice{display:block;font-size:12px;color:#adb7c3;line-height:1.55;margin:7px 0}
+/* Keep the layout viewport fixed. Only the keyboard shelf follows visualViewport. */
+#restore,#keyboard{display:none}
+body:has(#controls:not([hidden])){
+  margin:0;padding:0;overflow:hidden;overscroll-behavior:none;background:#050607;
+  --glass:rgba(25,29,35,.69);--rim:1px solid #ffffff26;
+}
+body:has(#controls:not([hidden])) main,#stage:has(+ aside #controls:not([hidden])){
+  position:fixed;inset:0;border-radius:0;background:#050607
+}
+body:has(#controls:not([hidden])) header, .tools,#keyboard,#restore{
+  position:fixed;z-index:5;left:50%;transform:translateX(-50%);
+  width:min(470px,calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  border:var(--rim);background:var(--glass);box-shadow:0 4px 22px #0003,inset 0 1px #ffffff0a;
+  -webkit-backdrop-filter:blur(20px) saturate(140%);backdrop-filter:blur(20px) saturate(140%);
+  border-radius:24px;color:#fff;padding:4px;gap:3px
+}
+body:has(#controls:not([hidden])) header{top:max(6px,env(safe-area-inset-top));height:50px}
+body:has(#controls:not([hidden])) header button:not(#close){background:#ffffff0c}
+body:has(#controls[hidden]) #hide{display:none}
+#info{padding-left:3px}#app{font-size:13px}#status{color:#e1e6ea}
+aside{position:absolute;inset:0;pointer-events:none}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+.tools,#keyboard{pointer-events:auto;bottom:max(7px,env(safe-area-inset-bottom))}
+.tools button,#keyboard button{flex:1;min-width:0;padding:0 3px;font-size:14px;border-radius:19px;background:#ffffff0d}
+.tools button[aria-pressed=true]{background:#b6f4d7;color:#0c2c21}
+body .tools{width:112px;gap:4px}
+.tools button{min-height:44px}
+#modes button{flex:1}
+#settings select{max-width:46%;text-overflow:ellipsis}
+#savedNotice{position:fixed;top:calc(62px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:#16251ee8;padding:7px 14px;border-radius:18px;z-index:6;pointer-events:none}
+.quiet body:has(#controls:not([hidden])) header,.quiet .tools,.quiet #savedNotice,.typing .tools{display:none}
+.quiet body:has(#controls:not([hidden])) #restore{
+  display:grid;place-items:center;top:env(safe-area-inset-top);width:56px;min-height:28px;
+  border-radius:0 0 17px 17px;opacity:.65
+}
+.typing #keyboard{display:flex;align-items:center;top:calc(var(--bar-y,100dvh) - 56px);bottom:auto;z-index:7}
+#keys{overflow-x:auto;scrollbar-width:none;flex:1;gap:4px;min-width:0}
+#keys button{flex:none;min-width:44px;padding:0 9px}
+#keyboard #paste,#keyboard #dismiss{color:var(--accent);flex:none;padding:0 10px}
+#draft{position:absolute;bottom:5px;left:10px;width:2px;height:24px;min-height:0;font-size:16px;opacity:.01;padding:0;pointer-events:none;resize:none}
+@media(max-height:460px){.typing header{visibility:hidden}}

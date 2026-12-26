@@ -1,0 +1,8 @@
+{
+  "name": "SkiDesk Remote",
+  "short_name": "SkiDesk",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#101215",
+  "theme_color": "#101215"
+}

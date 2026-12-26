@@ -1,0 +1,433 @@
+import AppKit
+import ImageIO
+import OtoniCore
+@preconcurrency import WebRTC
+
+/// One connected phone: handshake, then encrypted signaling for the media session.
+/// Media is either live WebRTC video (`HostPeer`) or glance frames (`GlanceStreamer`).
+/// Lives on the main queue.
+final class ClientSession: Identifiable {
+    enum Media: Equatable { case none, live, glance }
+
+    let id = UUID()
+    let channel: SignalingChannel
+    private let handshake: HostHandshake
+    private var secure: SecureChannel?
+    private var sound: DesktopSound?
+    private var extraScreen: DuoScreen?
+    private var readingFocus = false
+    private var peer: HostPeer?
+    private var glance: GlanceStreamer?
+    private var pinned: (id: CGWindowID, bounds: CGRect)?
+    private var activeDisplay: CGDirectDisplayID?
+    private var lastBlocked = Date.distantPast
+
+    // Only the active application's foremost regular window. Never send titles.
+    private func frontWindow() -> (id: CGWindowID, bounds: CGRect)? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for row in rows where row[kCGWindowLayer as String] as? Int == 0 {
+            guard let dict = row[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict), rect.width > 30, rect.height > 30 else { continue }
+            guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
+                  let id = row[kCGWindowNumber as String] as? UInt32 else { return nil }
+            return (id, rect)
+        }
+        return nil
+    }
+
+    private var glanceRequest: GlanceRequest?
+    private var cameraPanel: NSPanel?
+    private var cameraExpiry: DispatchWorkItem?
+    private var startup: Task<Void, Never>?
+    /// "Allow?" prompt for a new device that just used a pairing code.
+    private var approval: PairingApproval?
+    private let injector: InputInjector
+    private let hostInfo: () -> HostInfo
+
+    private(set) var deviceId: String?
+    private(set) var deviceName: String?
+    private(set) var media: Media = .none
+
+    var onAuthenticated: ((ClientSession) -> Void)?
+    var onHandshakeFailed: ((ClientSession) -> Void)?
+    var onChange: ((ClientSession) -> Void)?
+    var onClosed: ((ClientSession) -> Void)?
+
+    init(channel: SignalingChannel, identity: HostIdentity, injector: InputInjector, hostInfo: @escaping () -> HostInfo) {
+        self.channel = channel
+        self.injector = injector
+        self.hostInfo = hostInfo
+        handshake = HostHandshake(hostId: identity.hostId, hostName: identity.hostName, privateKey: identity.privateKey, store: identity)
+    }
+
+    func start() {
+        channel.onMessage = { [weak self] in self?.receive($0) }
+        channel.onState = { [weak self] state in
+            guard let self, case .closed = state else { return }
+            MainActor.assumeIsolated { self.hideCamera() }
+            self.cancelApproval()
+            self.stopDesktop()
+            self.stopMedia()
+            self.onClosed?(self)
+        }
+        channel.start()
+        dropIfUnauthenticated()
+    }
+
+    /// Drop connections that never finish the handshake (the "Allow?" prompt has its own timeout).
+    private func dropIfUnauthenticated() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            if let self, self.secure == nil, self.approval == nil { self.channel.close() }
+        }
+    }
+
+    func disconnect(reason: String) {
+        MainActor.assumeIsolated { hideCamera() }
+        channel.onMessage = nil
+        stopDesktop()
+        stopMedia()
+        send(.bye(reason: reason))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.channel.close() }
+    }
+
+    private func receive(_ message: WireMessage) {
+        guard secure != nil else { return runHandshake(message) }
+        guard case .sealed(let s) = message, let msg = try? secure?.open(s) else {
+            channel.close()
+            return
+        }
+        handle(msg)
+    }
+
+    private func runHandshake(_ message: WireMessage) {
+        apply(handshake.handle(message))
+        if let name = handshake.awaitingApproval, approval == nil { askApproval(name) }
+    }
+
+    private func askApproval(_ deviceName: String) {
+        MainActor.assumeIsolated {
+            approval = PairingApproval(deviceName: deviceName) { [weak self] allowed in
+                guard let self else { return }
+                self.approval = nil
+                self.apply(self.handshake.approve(allowed))
+                if allowed { self.dropIfUnauthenticated() }
+            }
+        }
+    }
+
+    private func cancelApproval() {
+        guard let a = approval else { return }
+        approval = nil
+        MainActor.assumeIsolated { a.cancel() }
+    }
+
+    private func apply(_ steps: [HandshakeStep]) {
+        for step in steps {
+            switch step {
+            case .send(let m):
+                channel.send(m)
+            case .fail(let r):
+                channel.send(.rejected(r))
+                onHandshakeFailed?(self)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.channel.close() }
+            case .established(let peerId, let peerName, let ch):
+                secure = ch
+                deviceId = peerId
+                deviceName = peerName
+                send(.hostInfo(hostInfo())) // first, so the phone knows the Mac before any events
+                onAuthenticated?(self)
+            }
+        }
+    }
+
+    private func handle(_ message: SessionMessage) {
+        switch message {
+        case .desktop(let message): handleDesktop(message)
+        case .camera(let jpeg):
+            MainActor.assumeIsolated {
+                if let jpeg { showCamera(jpeg) } else { hideCamera() }
+            }
+            if jpeg != nil { send(.cameraAck) }
+        case .cameraAck:
+            break
+        case .displaySelected:
+            break
+        case .selectDisplay(let id):
+            guard hostInfo().displays.contains(where: { $0.id == id }) else {
+                send(.bye(reason: "Display disconnected. Reconnect to refresh displays."))
+                return
+            }
+            activeDisplay = id
+            if let peer, media == .live {
+                startup?.cancel()
+                startup = Task { @MainActor in
+                    do {
+                        try await peer.selectDisplay(id)
+                        guard self.peer === peer, !Task.isCancelled else { return }
+                        self.send(.displaySelected(id: id))
+                    } catch {
+                        guard self.peer === peer, !Task.isCancelled else { return }
+                        self.send(.bye(reason: "Could not switch displays. Reconnect to try again."))
+                    }
+                }
+            } else if media == .glance, var request = glanceRequest {
+                request.frontWindow = false
+                request.displayId = id
+                startGlance(request, switchingTo: id)
+            } else {
+                send(.bye(reason: "Screen stream unavailable. Reconnect to retry."))
+            }
+        case .startStream(let req):
+            if ProcessInfo.processInfo.environment["OTONI_FORCE_GLANCE"] != nil {
+                // Debug: behave as if no direct path exists so glance mode can be tested on one machine.
+                return
+            }
+            pinned = nil
+            activeDisplay = req.displayId
+            startLive(req)
+        case .startGlance(let req):
+            startGlance(req)
+        case .frameAck:
+            glance?.ack()
+        case .requestKeyframe:
+            glance?.requestKeyframe()
+        case .input(let e):
+            if case .ping(let t) = e { send(.hostEvent(.pong(sentAt: t))) } else {
+                if let pinned {
+                    guard let current = frontWindow(), current.id == pinned.id, current.bounds == pinned.bounds else {
+                        injector.reset()
+                        if Date().timeIntervalSince(lastBlocked) > 1 {
+                            lastBlocked = Date()
+                            send(.desktop(.unavailable("Window changed. Select the window again.")))
+                        }
+                        return
+                    }
+                }
+                injector.handle(e)
+            }
+        case .answer, .ice:
+            peer?.handle(message)
+        case .bye:
+            channel.close()
+        case .offer, .hostInfo, .frame, .video, .hostEvent, .relayAccess:
+            break
+        }
+    }
+
+    @MainActor private func hideCamera() {
+        cameraExpiry?.cancel()
+        cameraExpiry = nil
+        cameraPanel?.orderOut(nil)
+        cameraPanel = nil
+    }
+
+    // Camera data stays in memory. Bound both encoded bytes and decoded dimensions.
+    @MainActor private func showCamera(_ data: Data) {
+        guard data.count <= 128 * 1024, data.starts(with: [0xff, 0xd8, 0xff]),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              (1...1024).contains(width), (1...1024).contains(height),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        let panel = cameraPanel ?? NSPanel(contentRect: NSRect(x: 80, y: 100, width: 400, height: 320),
+                                           styleMask: [.titled, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
+        if cameraPanel == nil {
+            panel.title = "SkiDesk · Phone camera"
+            panel.level = .floating
+            panel.hidesOnDeactivate = false
+            let view = NSImageView()
+            view.imageScaling = .scaleProportionallyUpOrDown
+            panel.contentView = view
+            cameraPanel = panel
+            panel.orderFrontRegardless()
+        }
+        (panel.contentView as? NSImageView)?.image = NSImage(cgImage: image, size: .zero)
+        cameraExpiry?.cancel()
+        let expire = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.hideCamera() } }
+        cameraExpiry = expire
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: expire)
+    }
+
+    // MARK: Media
+
+    private func startLive(_ req: StreamRequest) {
+        stopMedia()
+        guard Permissions.screenRecording else {
+            send(.bye(reason: "Screen Recording permission is not granted on the Mac."))
+            return
+        }
+        guard let p = HostPeer(request: req, injector: injector) else {
+            send(.bye(reason: "Could not create a WebRTC session."))
+            return
+        }
+        peer = p
+        p.onSignal = { [weak self, weak p] signal in
+            guard let self, let p, self.peer === p else { return }
+            self.send(signal)
+        }
+        p.onConnectionState = { [weak self, weak p] state in
+            guard let self, let p, self.peer === p else { return }
+            if state == .connected { self.media = .live }
+            self.onChange?(self)
+        }
+        injector.onNotice = { [weak p] text in p?.sendNotice(text) }
+        startup = Task { @MainActor in
+            guard self.peer === p, !Task.isCancelled else { return }
+            do { try await p.start() } catch {
+                guard self.peer === p, !(error is CancellationError) else { return }
+                self.send(.bye(reason: "Could not start screen capture: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    private func startGlance(_ req: GlanceRequest, switchingTo: UInt32? = nil) {
+        let target = req.frontWindow == true ? frontWindow() : nil
+        if req.frontWindow == true && target == nil {
+            send(.desktop(.unavailable("No active window")))
+            return
+        }
+        pinned = target
+        activeDisplay = req.displayId
+        glanceRequest = req
+        stopMedia()
+        guard Permissions.screenRecording else {
+            send(.bye(reason: "Screen Recording permission is not granted on the Mac."))
+            return
+        }
+        let g = GlanceStreamer(request: req)
+        glance = g
+        media = .glance
+        onChange?(self)
+        g.onFrame = { [weak self, weak g] frame in
+            guard let self, let g, self.glance === g else { return }
+            self.send(.frame(frame))
+        }
+        g.onVideo = { [weak self, weak g] chunk in
+            guard let self, let g, self.glance === g else { return }
+            self.send(.video(chunk))
+        }
+        injector.onNotice = { [weak self] text in DispatchQueue.main.async { self?.send(.hostEvent(.notice(text))) } }
+        startup = Task { @MainActor in
+            guard self.glance === g, !Task.isCancelled else { return }
+            do {
+                try await g.start(injector: injector, windowID: target?.id)
+                if let switchingTo, self.glance === g, !Task.isCancelled { self.send(.displaySelected(id: switchingTo)) }
+            } catch {
+                guard self.glance === g, !(error is CancellationError) else { return }
+                self.send(.bye(reason: "Could not start screen capture: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    func sendMessage(_ m: SessionMessage) { send(m) }
+
+    /// Sends over the WebRTC data channel when it's up, otherwise over the encrypted signaling channel.
+    func sendHostEvent(_ e: HostEvent) {
+        if let peer, peer.sendHostEvent(e) { return }
+        send(.hostEvent(e))
+    }
+
+    private func stopMedia() {
+        startup?.cancel()
+        startup = nil
+        peer?.close()
+        peer = nil
+        if let g = glance {
+            g.stop()
+            injector.reset() // release a button held mid-drag (HostPeer.close does this for live video)
+        }
+        glance = nil
+        media = .none
+    }
+
+    private func send(_ message: SessionMessage) {
+        guard var s = secure, let wire = try? s.seal(message) else { return }
+        secure = s
+        channel.send(wire)
+    }
+}
+
+@_silgen_name("SkiDeskCreateDisplay")
+private func createScreen(_ width: UInt32, _ height: UInt32, _ id: UnsafeMutablePointer<UInt32>) -> UnsafeMutableRawPointer?
+@_silgen_name("SkiDeskReleaseDisplay")
+private func releaseScreen(_ screen: UnsafeMutableRawPointer)
+
+private final class DuoScreen {
+    let object: UnsafeMutableRawPointer
+    let id: UInt32
+    init?(_ width: Int, _ height: Int) {
+        var number: UInt32 = 0
+        guard let handle = createScreen(UInt32(width), UInt32(height), &number) else { return nil }
+        object = handle
+        id = number
+    }
+    deinit { releaseScreen(object) }
+}
+
+private extension ClientSession {
+    func stopDesktop() {
+        sound?.stop()
+        sound = nil
+        extraScreen = nil
+    }
+
+    func handleDesktop(_ message: DesktopMessage) {
+        guard media != .none else { return }
+        switch message {
+        case .speakers(let enabled):
+            sound?.stop()
+            sound = nil
+            guard enabled else { return }
+            let source = DesktopSound()
+            sound = source
+            source.packet = { [weak self] data in self?.send(.desktop(.samples(data))) }
+            source.failed = { [weak self, weak source] in
+                guard let self, let source, sound === source else { return }
+                source.stop()
+                sound = nil
+                send(.desktop(.speakers(false)))
+                send(.desktop(.unavailable("Mac audio capture failed. Check Screen & System Audio Recording.")))
+            }
+            Task { @MainActor in await source.start() }
+        case .played:
+            if let sound { sound.outstanding = max(0, sound.outstanding - 1) }
+        case .contextRequest:
+            let rect = pinned?.bounds ?? CGDisplayBounds(activeDisplay ?? CGMainDisplayID())
+            guard let point = CGEvent(source: nil)?.location, !rect.isEmpty else { return }
+            send(.desktop(.context(app: NSWorkspace.shared.frontmostApplication?.localizedName ?? "Mac",
+                                   cursorX: (point.x - rect.minX) / rect.width,
+                                   cursorY: (point.y - rect.minY) / rect.height)))
+        case .focusRequest:
+            guard !readingFocus else { return }
+            readingFocus = true
+            injector.focusedField { [weak self] point in
+                self?.readingFocus = false
+                if let point { self?.send(.desktop(.focus(x: point.x, y: point.y))) }
+            }
+        case .extend(let width, let height):
+            guard (480...1440).contains(width), (480...1440).contains(height) else { return }
+            if extraScreen == nil { extraScreen = DuoScreen(width, height) }
+            guard let screen = extraScreen else {
+                send(.desktop(.unavailable("This Mac could not create a Duo display.")))
+                return
+            }
+            Task { @MainActor [weak self, weak screen] in
+                for _ in 0..<25 {
+                    try? await Task.sleep(for: .milliseconds(120))
+                    guard let self, let screen, extraScreen === screen else { return }
+                    let info = hostInfo()
+                    if info.displays.contains(where: { $0.id == screen.id }) {
+                        send(.hostInfo(info))
+                        send(.desktop(.ready(screen.id)))
+                        return
+                    }
+                }
+                self?.extraScreen = nil
+                self?.send(.desktop(.unavailable("Duo display did not become available.")))
+            }
+        default: break
+        }
+    }
+}
